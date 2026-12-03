@@ -1,71 +1,88 @@
-<?php
+<?php declare(strict_types=1);
+/**
+ * MDRRMO Emergency Reporting API
+ * GET /api/incidents/view.php?id=1
+ * Returns one emergency report from public.emergency_incidents
+ */
 
-header('Content-Type: application/json');
+header('Content-Type: application/json; charset=utf-8');
+header('Access-Control-Allow-Origin: https://mdrrmo-emergency-uyf0.hatchable.site');
+header('Access-Control-Allow-Methods: GET, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
-require_once __DIR__ . '/../../../src/database.php';
+function respond(int $status, array $data): never
+{
+    http_response_code($status);
+    echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
 
 try {
+    // Use the SAME connection file as create.php
+    require_once __DIR__ . '/../../../src/db_connection.php';
 
-   if (!isset($_GET['id'])) {
+    if (!function_exists('getDatabaseConnection')) {
+        throw new RuntimeException('Database connection helper was not loaded.');
+    }
 
-       http_response_code(400);
+    if (!isset($_GET['id'])) {
+        respond(400, [
+            'success' => false,
+            'message' => 'Incident ID is required.'
+        ]);
+    }
 
-       echo json_encode([
-           'success' => false,
-           'message' => 'Incident ID is required.'
-       ]);
+    $id = (int) $_GET['id'];
 
-       exit;
-   }
+    if ($id <= 0) {
+        respond(400, [
+            'success' => false,
+            'message' => 'Invalid Incident ID.'
+        ]);
+    }
 
-   $id = (int) $_GET['id'];
+    $pdo = getDatabaseConnection();
 
-   $pdo = getDatabaseConnection();
+    $sql = " SELECT
+                incident_id,
+                emergency_type,
+                description,
+                persons_affected,
+                latitude,
+                longitude,
+                gps_accuracy,
+                ST_AsGeoJSON(geom) AS geom,
+                status,
+                reported_at,
+                updated_at
+            FROM public.emergency_incidents
+            WHERE incident_id = :id ";
 
-   $sql = "
-       SELECT
-           id,
-           incident_type,
-           description,
-           latitude,
-           longitude,
-           status,
-           created_at
-       FROM incidents
-       WHERE id = :id
-   ";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([':id' => $id]);
+    $incident = $stmt->fetch(PDO::FETCH_ASSOC);
 
-   $stmt = $pdo->prepare($sql);
+    if (!$incident) {
+        respond(404, [
+            'success' => false,
+            'message' => 'Incident not found.'
+        ]);
+    }
 
-   $stmt->execute([
-       ':id' => $id
-   ]);
-
-   $incident = $stmt->fetch();
-
-   if (!$incident) {
-
-       http_response_code(404);
-
-       echo json_encode([
-           'success' => false,
-           'message' => 'Incident not found.'
-       ]);
-
-       exit;
-   }
-
-   echo json_encode([
-       'success' => true,
-       'data' => $incident
-   ]);
+    respond(200, [
+        'success' => true,
+        'data' => $incident
+    ]);
 
 } catch (Throwable $e) {
-
-   http_response_code(500);
-
-   echo json_encode([
-       'success' => false,
-       'message' => $e->getMessage()
-   ]);
+    error_log('MDRRMO view incident API error: ' . get_class($e) . ': ' . $e->getMessage());
+    respond(500, [
+        'success' => false,
+        'message' => 'Unable to retrieve incident report. Check the Render server logs.'
+    ]);
 }
