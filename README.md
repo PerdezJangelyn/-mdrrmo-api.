@@ -1,4 +1,4 @@
-# Libagon MDRRMO Backend API & GIS Assets
+# Libagon MDRRMO Backend API & GIS Assets.
 
 PHP 8.3 + PostgreSQL API and QGIS-exported GeoJSON layers for Libagon, Southern Leyte.
 
