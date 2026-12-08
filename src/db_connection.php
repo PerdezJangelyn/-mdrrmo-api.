@@ -1,89 +1,82 @@
 <?php
 declare(strict_types=1);
 
-/**
-* MDRRMO Response Emergency System
-* PostgreSQL connection helper.
-*
-* Requires DATABASE_URL in Render environment variables.
-*/
+require_once __DIR__ . '/database.php';
 
-if (!function_exists('getDatabaseConnection')) {
-   function getDatabaseConnection(): PDO
-   {
-       static $pdo = null;
+if (!function_exists('db_connect')) {
+    function db_connect(): PDO
+    {
+        return getDatabaseConnection();
+    }
+}
 
-       if ($pdo instanceof PDO) {
-           return $pdo;
-       }
+if (!function_exists('ensureEmergencyIncidentsTable')) {
+    function ensureEmergencyIncidentsTable(PDO $pdo): void
+    {
+        $exists = (bool) $pdo
+            ->query("SELECT to_regclass('public.emergency_incidents') IS NOT NULL")
+            ->fetchColumn();
 
-       $databaseUrl = getenv('DATABASE_URL');
+        if (!$exists) {
+            try {
+                $pdo->exec('CREATE EXTENSION IF NOT EXISTS postgis');
+            } catch (Throwable $_) {
+                // Fall back cleanly if PostGIS extension is unavailable.
+            }
 
-       if (!$databaseUrl) {
-           error_log('MDRRMO: DATABASE_URL is not configured.');
-           throw new RuntimeException(
-               'Database configuration is unavailable.'
-           );
-       }
+            $hasPostgis = (bool) $pdo
+                ->query("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis')")
+                ->fetchColumn();
 
-       $db = parse_url($databaseUrl);
+            $geomDef = $hasPostgis ? ",\n                geom geometry(Point, 4326) NULL" : '';
 
-       if (
-           $db === false ||
-           empty($db['host']) ||
-           empty($db['user']) ||
-           !isset($db['pass']) ||
-           empty($db['path']) ||
-           $db['path'] === '/'
-       ) {
-           error_log('MDRRMO: Invalid DATABASE_URL.');
-           throw new RuntimeException(
-               'Database configuration is invalid.'
-           );
-       }
+            $pdo->exec("
+                CREATE TABLE IF NOT EXISTS public.emergency_incidents (
+                    incident_id SERIAL PRIMARY KEY,
+                    emergency_type VARCHAR(64) NOT NULL,
+                    latitude DOUBLE PRECISION NOT NULL,
+                    longitude DOUBLE PRECISION NOT NULL,
+                    gps_accuracy DOUBLE PRECISION NULL{$geomDef},
+                    description TEXT NOT NULL,
+                    persons_affected INTEGER NOT NULL DEFAULT 1,
+                    status VARCHAR(32) NOT NULL DEFAULT 'reported',
+                    reported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            ");
+        }
 
-       $host = $db['host'];
-       $port = (int) ($db['port'] ?? 5432);
-       $username = rawurldecode($db['user']);
-       $password = rawurldecode($db['pass']);
-       $database = rawurldecode(ltrim($db['path'], '/'));
+        if (function_exists('ensureIncidentPhotosTable')) {
+            ensureIncidentPhotosTable($pdo);
+        }
+    }
+}
 
-       $query = [];
-       parse_str($db['query'] ?? '', $query);
+if (!function_exists('emergencyIncidentsHasGeomColumn')) {
+    function emergencyIncidentsHasGeomColumn(PDO $pdo): bool
+    {
+        $stmt = $pdo->query("
+            SELECT EXISTS (
+                SELECT 1
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'emergency_incidents'
+                  AND column_name = 'geom'
+            )
+        ");
 
-       $sslmode = $query['sslmode']
-           ?? getenv('PGSSLMODE')
-           ?: 'require';
+        return $stmt !== false && (bool) $stmt->fetchColumn();
+    }
+}
 
-       $dsn = sprintf(
-           'pgsql:host=%s;port=%d;dbname=%s;sslmode=%s',
-           $host,
-           $port,
-           $database,
-           $sslmode
-       );
-
-       try {
-           $pdo = new PDO($dsn, $username, $password, [
-               PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-               PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-               PDO::ATTR_EMULATE_PREPARES => false,
-               PDO::ATTR_TIMEOUT => 10
-           ]);
-
-           return $pdo;
-
-       } catch (PDOException $e) {
-           error_log(
-               'MDRRMO PostgreSQL connection failed: ' .
-               $e->getMessage()
-           );
-
-           throw new RuntimeException(
-               'Database connection failed.',
-               0,
-               $e
-           );
-       }
-   }
+if (!function_exists('applyApiHeaders')) {
+    function applyApiHeaders(string $allowedMethods = 'GET, POST, OPTIONS'): void
+    {
+        $allowedOrigin = getenv('ALLOWED_ORIGIN') ?: '*';
+        header('Content-Type: application/json; charset=utf-8');
+        header('Access-Control-Allow-Origin: ' . $allowedOrigin);
+        header('Access-Control-Allow-Methods: ' . $allowedMethods);
+        header('Access-Control-Allow-Headers: Content-Type, Authorization');
+        header('Access-Control-Max-Age: 86400');
+    }
 }
